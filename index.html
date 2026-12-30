@@ -684,6 +684,8 @@
             <div class="top-row"><span class="lbl">Saldo Saat Ini</span><div class="icon saldo">💰</div></div>
             <div class="num" id="cardSaldo">Rp 0</div>
             <div class="delta" id="cardSaldoSub">Total dari seluruh transaksi</div>
+            <div class="delta">🏦 Rekening <b id="saldoRekening">Rp 0</b> · 👛 Dompet <b id="saldoDompet">Rp 0</b></div>
+            <button type="button" class="btn btn-sm btn-ghost" style="margin-top:8px;" onclick="cocokkanDompet()">Cocokkan Dompet</button>
           </div>
           <div class="card">
             <div class="top-row"><span class="lbl">Pemasukan Bulan Ini</span><div class="icon masuk">⬆️</div></div>
@@ -1019,6 +1021,14 @@
           <button type="button" id="btnJenisKeluar" class="keluar" onclick="setFormJenis('Keluar')">⬇️ Pengeluaran</button>
         </div>
       </div>
+      <div class="field-full">
+        <label>Bayar dari / masuk ke</label>
+        <select id="fmAkun">
+          <option value="Rekening">🏦 Rekening</option>
+          <option value="Dompet">👛 Dompet</option>
+        </select>
+        <div style="font-size:11px; color:var(--text-2); margin-top:4px;">Tarik tunai dan setor tunai otomatis memindahkan uang, pilihan ini diabaikan.</div>
+      </div>
       <div class="form-row-2">
         <div class="field-full">
           <label>Tanggal</label>
@@ -1343,7 +1353,7 @@ function kategoriTagClass_(kategori){
 }
 // Tarik Tunai cuma mindahin uang rekening->dompet (bukan pengeluaran riil, jumlah yang
 // dipegang tetap sama) -- dikeluarkan dari daftar kategori yang bisa dikasih alokasi Budget.
-const NON_BUDGET_KATEGORI = ['Tarik Tunai'];
+const NON_BUDGET_KATEGORI = ['Tarik Tunai', 'Setor Tunai'];
 // Kategori yang NETRAL terhadap saldo & pengeluaran per kategori: Tarik Tunai gak
 // mengurangi saldo (uang cuma pindah rekening->dompet, masih milik kamu) dan gak
 // dihitung sbg "pengeluaran" di manapun (Dashboard, Rekap, Runway, Top Pengeluaran).
@@ -1353,14 +1363,56 @@ const NON_BUDGET_KATEGORI = ['Tarik Tunai'];
 // Aturan netral ini CUMA berlaku mulai tanggal cutoff -- transaksi Tarik Tunai
 // tgl 25 Agustus 2026 ke belakang tetap dihitung pengeluaran riil (perilaku lama),
 // biar histori yang udah kepakai gak berubah retroaktif.
-const KATEGORI_NETRAL_SALDO = ['Tarik Tunai'];
+const KATEGORI_NETRAL_SALDO = ['Tarik Tunai', 'Setor Tunai'];
 const TARIK_TUNAI_NETRAL_SEJAK = '2026-08-26';
 function isTransaksiNetralSaldo_(t){
-  return KATEGORI_NETRAL_SALDO.includes(t.kategori) && t.tanggal >= TARIK_TUNAI_NETRAL_SEJAK;
+  if (!KATEGORI_NETRAL_SALDO.includes(t.kategori) || t.tanggal < TARIK_TUNAI_NETRAL_SEJAK) return false;
+  return t.kategori === 'Setor Tunai' || t.jenis === 'Keluar';
 }
 function saldoDelta_(t){
-  if (t.jenis === 'Masuk') return t.jumlah;
-  return isTransaksiNetralSaldo_(t) ? 0 : -t.jumlah;
+  if (isTransaksiNetralSaldo_(t)) return 0;
+  return t.jenis === 'Masuk' ? t.jumlah : -t.jumlah;
+}
+function isPemasukanRiil_(t){
+  return t.jenis === 'Masuk' && !isTransaksiNetralSaldo_(t);
+}
+
+/* ==================== DOMPET ====================
+ * Saldo dompet = saldo awal + pergerakan transaksi yang dicatat sejak fitur ini ada.
+ * Rekening = total saldo - dompet.
+ */
+const DOMPET_SALDO_AWAL = 59000;
+const DOMPET_MULAI = '2026-12-30'; // sebelum tanggal ini tidak pernah mengubah dompet
+function dompetDelta_(t){
+  if (t.tanggal < DOMPET_MULAI) return 0;
+  if (t.akun === 'Pindah') return t.kategori === 'Setor Tunai' ? -t.jumlah : t.jumlah;
+  if (t.akun === 'Dompet') return t.jenis === 'Masuk' ? t.jumlah : -t.jumlah;
+  return 0;
+}
+function saldoDompet_(){
+  return DATA.reduce((s,t)=> s + dompetDelta_(t), DOMPET_SALDO_AWAL);
+}
+function renderDompet_(){
+  const dompet = saldoDompet_();
+  document.getElementById('saldoRekening').textContent = rupiah(currentSaldo() - dompet);
+  document.getElementById('saldoDompet').textContent = rupiah(dompet);
+}
+function cocokkanDompet(){
+  const sekarang = saldoDompet_();
+  const isi = window.prompt('Catatan dompet: ' + rupiah(sekarang) + '\nHitung uang fisikmu, lalu masukkan jumlahnya:');
+  if (isi === null) return;
+  const angka = isi.replace(/[.\s]/g,'');
+  if (!/^\d+$/.test(angka)){ showToast_('Isi dengan angka saja', true); return; }
+  const selisih = Number(angka) - sekarang;
+  if (!selisih){ showToast_('Sudah cocok'); return; }
+  if (!confirm('Selisih ' + (selisih>0?'+':'-') + rupiah(Math.abs(selisih)) + ' akan dicatat sebagai transaksi. Lanjut?')) return;
+  google.script.run
+    .withSuccessHandler(function(tx){
+      applyTransaksiListLocal_(DATA.concat(tx));
+      showToast_('Dompet sudah dicocokkan');
+    })
+    .withFailureHandler(function(err){ showToast_('Gagal: ' + ((err&&err.message)||err), true); })
+    .addTransaksi({ tanggal: fmtYMD_(new Date()), keterangan: 'Selisih dompet', jumlah: Math.abs(selisih), jenis: selisih>0?'Masuk':'Keluar', akun: 'Dompet' });
 }
 function isPengeluaranRiil_(t){
   return t.jenis === 'Keluar' && !isTransaksiNetralSaldo_(t);
@@ -1541,7 +1593,7 @@ function renderHealthScore(){
   // C. Saving Rate periode gajian ini (skip kalau belum ada pemasukan tercatat)
   const { mulaiPeriode: mulaiSaving, berikutnya: akhirSaving } = getPeriodeGajian_();
   const curTx = transaksiDalamPeriode_(mulaiSaving, akhirSaving);
-  const masukCur = curTx.filter(t=>t.jenis==='Masuk').reduce((s,t)=>s+t.jumlah,0);
+  const masukCur = curTx.filter(isPemasukanRiil_).reduce((s,t)=>s+t.jumlah,0);
   const keluarCur = curTx.filter(isPengeluaranRiil_).reduce((s,t)=>s+t.jumlah,0);
   let scoreSaving = null, subSaving = 'Belum ada pemasukan bulan ini';
   if (masukCur > 0){
@@ -2439,6 +2491,7 @@ function closeSidebar(){ document.getElementById('sidebar').classList.remove('op
 function renderDashboard(){
   const saldo = currentSaldo();
   document.getElementById('cardSaldo').textContent = rupiah(saldo);
+  renderDompet_();
   document.getElementById('sidebarSaldo').textContent = rupiah(saldo);
 
   const { mulaiPeriode, berikutnya } = getPeriodeGajian_();
@@ -2454,9 +2507,9 @@ function renderDashboard(){
     rangeEl.textContent = '📅 Periode berjalan: ' + fmt(mulaiPeriode) + ' – ' + fmt(akhirPeriodeTampil) + ' (dihitung dari transaksi Gaji terakhir)';
   }
 
-  const masukCur = curTx.filter(t=>t.jenis==='Masuk').reduce((s,t)=>s+t.jumlah,0);
+  const masukCur = curTx.filter(isPemasukanRiil_).reduce((s,t)=>s+t.jumlah,0);
   const keluarCur = curTx.filter(isPengeluaranRiil_).reduce((s,t)=>s+t.jumlah,0);
-  const masukPrev = prevTx.filter(t=>t.jenis==='Masuk').reduce((s,t)=>s+t.jumlah,0);
+  const masukPrev = prevTx.filter(isPemasukanRiil_).reduce((s,t)=>s+t.jumlah,0);
   const keluarPrev = prevTx.filter(isPengeluaranRiil_).reduce((s,t)=>s+t.jumlah,0);
 
   document.getElementById('cardMasukBulan').textContent = rupiah(masukCur);
@@ -2492,7 +2545,7 @@ function setDelta(id, cur, prev, higherIsGood){
 function rowRecentHtml(t){
   return `<tr>
     <td data-label="Tanggal">${fmtDateShort(t.tanggal)}</td>
-    <td data-label="Keterangan">${escapeHtml(t.keterangan)}</td>
+    <td data-label="Keterangan">${t.akun==='Dompet'?'👛 ':''}${escapeHtml(t.keterangan)}</td>
     <td data-label="Kategori"><span class="tag ${kategoriTagClass_(t.kategori)}">${escapeHtml(t.kategori)}</span></td>
     <td data-label="Jenis">${t.jenis==='Masuk'?'⬆️ Masuk':'⬇️ Keluar'}</td>
     <td data-label="Jumlah" style="text-align:right;" class="amt ${t.jenis==='Masuk'?'masuk':'keluar'}">${t.jenis==='Masuk'?'+':'-'}${rupiah(t.jumlah)}${isTransaksiNetralSaldo_(t) ? '<div style="font-size:10px; font-weight:600; color:var(--text-2);">saldo tetap</div>' : ''}</td>
@@ -2538,7 +2591,7 @@ function chartAvailable(){
 function renderTrenChart(){
   if(!chartAvailable()) return;
   const keys = last6MonthsKeys();
-  const masuk = keys.map(k=> DATA.filter(t=>ym(t.tanggal)===k && t.jenis==='Masuk').reduce((s,t)=>s+t.jumlah,0));
+  const masuk = keys.map(k=> DATA.filter(t=>ym(t.tanggal)===k && isPemasukanRiil_(t)).reduce((s,t)=>s+t.jumlah,0));
   const keluar = keys.map(k=> DATA.filter(t=>ym(t.tanggal)===k && isPengeluaranRiil_(t)).reduce((s,t)=>s+t.jumlah,0));
   const ctx = document.getElementById('chartTren');
   if(charts.tren) charts.tren.destroy();
@@ -2896,7 +2949,7 @@ function buildDailyTotals_(){
   const map = {};
   DATA.forEach(t=>{
     if(!map[t.tanggal]) map[t.tanggal] = { masuk:0, keluar:0, count:0 };
-    if(t.jenis==='Masuk') map[t.tanggal].masuk += t.jumlah;
+    if(isPemasukanRiil_(t)) map[t.tanggal].masuk += t.jumlah;
     else if(isPengeluaranRiil_(t)) map[t.tanggal].keluar += t.jumlah;
     map[t.tanggal].count += 1;
   });
@@ -3057,7 +3110,7 @@ function renderTable(){
     tbody.innerHTML = pageItems.map(t=>`
       <tr id="row-${t.id}">
         <td data-label="Tanggal">${fmtDateShort(t.tanggal)}</td>
-        <td data-label="Keterangan">${escapeHtml(t.keterangan)}</td>
+        <td data-label="Keterangan">${t.akun==='Dompet'?'👛 ':''}${escapeHtml(t.keterangan)}</td>
         <td data-label="Kategori"><span class="tag ${kategoriTagClass_(t.kategori)}">${escapeHtml(t.kategori)}</span></td>
         <td data-label="Jenis">${t.jenis==='Masuk'?'⬆️ Masuk':'⬇️ Keluar'}</td>
         <td data-label="Jumlah" style="text-align:right;" class="amt ${t.jenis==='Masuk'?'masuk':'keluar'}">${t.jenis==='Masuk'?'+':'-'}${rupiah(t.jumlah)}${isTransaksiNetralSaldo_(t) ? '<div style="font-size:10px; font-weight:600; color:var(--text-2);">saldo tetap</div>' : ''}</td>
@@ -3094,7 +3147,7 @@ function renderRekap(){
   const bulan = document.getElementById('rBulan').value;
   const txSet = bulan ? DATA.filter(t=>ym(t.tanggal)===bulan) : DATA;
 
-  const masuk = txSet.filter(t=>t.jenis==='Masuk').reduce((s,t)=>s+t.jumlah,0);
+  const masuk = txSet.filter(isPemasukanRiil_).reduce((s,t)=>s+t.jumlah,0);
   const keluar = txSet.filter(isPengeluaranRiil_).reduce((s,t)=>s+t.jumlah,0);
   document.getElementById('rMasuk').textContent = rupiah(masuk);
   document.getElementById('rKeluar').textContent = rupiah(keluar);
@@ -3284,7 +3337,7 @@ function renderSaldoKumulatif(){
 function renderBar12(){
   if(!chartAvailable()) return;
   const keys = last12MonthsKeys();
-  const masuk = keys.map(k=> DATA.filter(t=>ym(t.tanggal)===k && t.jenis==='Masuk').reduce((s,t)=>s+t.jumlah,0));
+  const masuk = keys.map(k=> DATA.filter(t=>ym(t.tanggal)===k && isPemasukanRiil_(t)).reduce((s,t)=>s+t.jumlah,0));
   const keluar = keys.map(k=> DATA.filter(t=>ym(t.tanggal)===k && isPengeluaranRiil_(t)).reduce((s,t)=>s+t.jumlah,0));
   const ctx = document.getElementById('chartBar12');
   if(charts.bar12) charts.bar12.destroy();
@@ -3376,11 +3429,12 @@ function rawAngka(id){
  * supaya user tahu kata kunci apa yang perlu ditambahkan.
  */
 const KATEGORI_RULES_CLIENT = [
+  { re: /\bsetor\s*tunai\b/i, kategori: 'Setor Tunai' },
   // Sinyal pemasukan/khusus spesifik -- dicek duluan, sebelum kata umum "bayar/transfer" di bawah.
   { re: /\b(gaji|payroll|salary)\b/i, kategori: 'Gaji' },
   { re: /(^dari\s|\btransfer\s*masuk\b|\bterima\s*transfer\b|\bkiriman\s*dari\b|\bditransfer(kan)?\b)/i, kategori: 'Transfer Masuk' },
-  { re: /\b(biaya\s*admin|admin\s*bank|potongan\s*bank|materai)\b/i, kategori: 'Biaya Admin' },
-  { re: /\b(mamak|pititu|aal|arif|bapak|kak\s*indah)\b/i, kategori: 'Keluarga' },
+  { re: /\b(ad|biaya\s*admin|admin\s*bank|potongan\s*bank|materai)\b/i, kategori: 'Biaya Admin' },
+  { re: /\b(mamak|pititu|aal|arif|bapak|kak\s*indah|Najwa)\b/i, kategori: 'Keluarga' },
 
   { re: /\b(pln|pdam|indihome|pulsa|paket\s*data|paket\s*im3|paket\s*indosat|tagihan|wifi|listrik|air|bpjs|cicilan|kredit|gas|iuran|internet)\b/i, kategori: 'Tagihan' },
   { re: /\b(tabungan|nabung|celengan|deposito)\b/i, kategori: 'Tabungan' },
@@ -3411,6 +3465,7 @@ const KATEGORI_KEYWORD_HINTS = [
   { label:'bonus', kategori:'Penghasilan Lain' },
   { label:'bantuan', kategori:'Bantuan' },
   { label:'tarik tunai', kategori:'Tarik Tunai' },
+  { label:'setor tunai', kategori:'Setor Tunai' },
   { label:'top up', kategori:'Top Up' },
   { label:'mamak', kategori:'Keluarga' },
   { label:'tabungan', kategori:'Tabungan' }
@@ -3452,12 +3507,14 @@ function openTransModal(id){
     document.getElementById('fmJumlah').value = Number(t.jumlah).toLocaleString('id-ID');
     document.getElementById('fmKeterangan').value = t.keterangan;
     setFormJenis(t.jenis);
+    document.getElementById('fmAkun').value = t.akun === 'Dompet' ? 'Dompet' : 'Rekening';
   } else {
     document.getElementById('modalTransTitle').textContent = 'Tambah Transaksi';
     document.getElementById('fmTanggal').value = fmtYMD_(new Date());
     document.getElementById('fmJumlah').value = '';
     document.getElementById('fmKeterangan').value = '';
     setFormJenis('Keluar');
+    document.getElementById('fmAkun').value = 'Rekening';
   }
   document.getElementById('modalTrans').classList.add('show');
 }
@@ -3477,7 +3534,7 @@ function submitTransaksi(){
   if(!jumlah || Number(jumlah)<=0){ errEl.textContent='Jumlah harus lebih dari 0.'; return; }
   errEl.textContent = '';
 
-  const payload = { tanggal, jumlah:Number(jumlah), keterangan, kategori, jenis:formJenis };
+  const payload = { tanggal, jumlah:Number(jumlah), keterangan, kategori, jenis:formJenis, akun:document.getElementById('fmAkun').value };
   const btn = document.getElementById('btnSaveTrans');
   btn.disabled = true; btn.innerHTML = '<span class="loader"></span> Menyimpan...';
   if(editingId) setRowLoading_(editingId, true);
