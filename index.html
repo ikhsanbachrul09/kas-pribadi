@@ -611,10 +611,9 @@
     <div class="boot-err-title">⚠️ Gagal memuat data</div>
     <div class="boot-text" id="bootErrMsg">Terjadi kesalahan.</div>
     <ul>
-      <li>Buka <b>Extensions → Apps Script</b>, pilih fungsi <code>seedData</code> di dropdown, klik <b>Run</b> sekali, lalu setujui izin akses (Authorize) yang diminta Google.</li>
-      <li>Pastikan file HTML frontend diberi nama persis <code>index</code> (bukan <code>index.html</code>).</li>
-      <li>Cek koneksi internet untuk memuat library grafik (Chart.js).</li>
-      <li>Buka Console browser (F12) untuk detail error teknis.</li>
+      <li>Kalau token salah: tekan coba lagi, lalu masukkan token dari Apps Script (fungsi <code>buatToken</code>).</li>
+      <li>Pastikan deployment Apps Script sudah diperbarui ke versi terbaru.</li>
+      <li>Cek koneksi internet.</li>
     </ul>
     <button class="btn btn-primary btn-sm" onclick="location.reload()">Coba Lagi</button>
   </div>
@@ -1187,6 +1186,23 @@
  */
 const APPS_SCRIPT_API_URL = 'https://script.google.com/macros/s/AKfycbzBxkzz7vN0FfotCmp056V5HK9P-guIllsxi-fdQptC9FVtTn6ixCHL7eAZ1sHBpVFt/exec';
 
+/* Token akses disimpan di perangkat ini saja, tidak pernah ditulis di kode. */
+const TOKEN_KEY = 'kasApiToken';
+let __kasToken = '';
+function ambilToken_(){
+  if (__kasToken) return __kasToken;
+  try { __kasToken = localStorage.getItem(TOKEN_KEY) || ''; } catch (e) {}
+  if (!__kasToken){
+    __kasToken = (window.prompt('Masukkan token Kas Pribadi') || '').trim();
+    try { localStorage.setItem(TOKEN_KEY, __kasToken); } catch (e) {}
+  }
+  return __kasToken;
+}
+function hapusToken_(){
+  __kasToken = '';
+  try { localStorage.removeItem(TOKEN_KEY); } catch (e) {}
+}
+
 let __kasJsonpSeq = 0;
 function apiCall_(action, payload){
   // TIDAK ada retry otomatis di sini lagi -- retry yang nembak request baru
@@ -1216,7 +1232,11 @@ function apiCall_(action, payload){
       if (settled) return;
       settled = true;
       cleanup();
-      if (data && data.error) reject(new Error(data.error));
+      if (data && data.error === 'TOKEN_SALAH'){
+        hapusToken_();
+        reject(new Error('Token salah. Tekan coba lagi, lalu masukkan token yang benar.'));
+      }
+      else if (data && data.error) reject(new Error(data.error));
       else resolve(data && data.result);
     };
 
@@ -1237,7 +1257,8 @@ function apiCall_(action, payload){
     var url = APPS_SCRIPT_API_URL
       + '?action=' + encodeURIComponent(action)
       + '&payload=' + encodeURIComponent(JSON.stringify(payload || {}))
-      + '&callback=' + cbName;
+      + '&callback=' + cbName
+      + '&token=' + encodeURIComponent(ambilToken_());
     script.src = url;
     document.head.appendChild(script);
   });
@@ -2241,6 +2262,8 @@ let bootDone = false;
 let bootTimeoutId = null;
 
 window.addEventListener('DOMContentLoaded', () => {
+  ambilToken_(); // diminta sebelum timer boot jalan
+
   // Safety net SAJA -- request boot sendiri (apiCall_) sudah py timeout 45
   // detik dan akan panggil showBootError lewat .catch kalau gagal. Timer ini
   // sengaja dikasih jeda lebih lama (55 detik) supaya TIDAK race / mendahului
@@ -2335,7 +2358,7 @@ function refreshAll(showToast, isInitial){
       toggleTopLoading(false);
       const msg = (err && err.message) ? err.message : 'Terjadi kesalahan tidak diketahui.';
       if(isInitial){
-        showBootError(msg + ' — kemungkinan skrip belum di-Authorize. Buka Apps Script editor, jalankan fungsi "seedData" sekali secara manual lalu setujui izin akses.');
+        showBootError(msg);
       } else {
         showToast_('Gagal memuat data: ' + msg, true);
       }
@@ -3118,7 +3141,7 @@ function renderRincianKategori(bulan){
 
   // Kalau "Semua Bulan" dipilih, bandingkan bulan berjalan (real) vs bulan sebelumnya
   // supaya delta tetap bermakna; kalau bulan spesifik dipilih, bandingkan itu vs bulan sebelumnya.
-  const curKey = bulan || ym(new Date().toISOString().slice(0,10));
+  const curKey = bulan || ym(fmtYMD_(new Date()));
   const prevKey = prevMonthKey(curKey);
 
   const curSet = DATA.filter(t=>ym(t.tanggal)===curKey);
@@ -3431,7 +3454,7 @@ function openTransModal(id){
     setFormJenis(t.jenis);
   } else {
     document.getElementById('modalTransTitle').textContent = 'Tambah Transaksi';
-    document.getElementById('fmTanggal').value = new Date().toISOString().slice(0,10);
+    document.getElementById('fmTanggal').value = fmtYMD_(new Date());
     document.getElementById('fmJumlah').value = '';
     document.getElementById('fmKeterangan').value = '';
     setFormJenis('Keluar');
